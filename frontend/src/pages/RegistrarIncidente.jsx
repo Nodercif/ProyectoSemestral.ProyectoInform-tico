@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { crearIncidente, getEstudiantes } from '../services/api';
+import { crearIncidente, getEstudiantes, pedirSugerenciaIA, aplicarSugerenciaIA } from '../services/api';
 import { CURSOS } from '../constants/cursos';
+import SugerenciaIA, { labelAccion } from '../components/SugerenciaIA';
 
 const TIPOS = ['CONFLICTO', 'AGRESION_FISICA', 'AGRESION_VERBAL', 'ACOSO', 'DANO_MATERIAL'];
 const GRAVEDADES = ['LEVE', 'MODERADO', 'GRAVE', 'MUY_GRAVE'];
@@ -33,7 +34,82 @@ export default function RegistrarIncidente() {
   const [error, setError] = useState('');
   const [exito, setExito] = useState('');
 
-  const handleFormChange = e => setForm({ ...form, [e.target.name]: e.target.value });
+  // ── Agente IA ────────────────────────────────────────────────────────────
+  const [sugerencia, setSugerencia] = useState(null);
+  const [sugerenciaAplicada, setSugerenciaAplicada] = useState(false);
+  const [cargandoIA, setCargandoIA] = useState(false);
+  const [errorIA, setErrorIA] = useState('');
+  // Tras registrar: caso sugerido pendiente de confirmar { incidenteId, sugerencia }
+  const [casoPendiente, setCasoPendiente] = useState(null);
+  const [creandoCaso, setCreandoCaso] = useState(false);
+
+  const handleFormChange = e => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+    if (e.target.name === 'tipo' || e.target.name === 'gravedad') setSugerenciaAplicada(false);
+  };
+
+  const handleSugerenciaIA = async (conInvolucrados = false) => {
+    if (form.descripcion.trim().length < 15) {
+      setErrorIA('Describa lo sucedido con más detalle (mínimo 15 caracteres) para pedir una sugerencia.');
+      return;
+    }
+    setCargandoIA(true);
+    setErrorIA('');
+    try {
+      const res = await pedirSugerenciaIA({
+        descripcion: form.descripcion,
+        involucrados: conInvolucrados
+          ? involucrados.map(inv => ({
+              estudianteId: inv.estudianteId,
+              rol: inv.rol,
+              observacion: inv.observacion,
+              nombre: `${inv._estudiante.nombres} ${inv._estudiante.apellidos}`,
+            }))
+          : [],
+      });
+      setSugerencia(res.data.data);
+      setSugerenciaAplicada(false);
+    } catch (err) {
+      setErrorIA(
+        err.response?.data?.errores?.join(' ') ||
+        err.response?.data?.error ||
+        (err.code === 'ECONNABORTED' ? 'La IA tardó demasiado en responder.' : 'No se pudo obtener la sugerencia IA.')
+      );
+    } finally {
+      setCargandoIA(false);
+    }
+  };
+
+  const handleAplicarSugerencia = () => {
+    if (!sugerencia) return;
+    setForm(f => ({
+      ...f,
+      tipo: sugerencia.tipo || f.tipo,
+      gravedad: sugerencia.gravedad || f.gravedad,
+    }));
+    setSugerenciaAplicada(true);
+  };
+
+  const handleCrearCasoSugerido = async () => {
+    if (!casoPendiente) return;
+    setCreandoCaso(true);
+    setError('');
+    try {
+      const { incidenteId, sugerencia: s } = casoPendiente;
+      const res = await aplicarSugerenciaIA({
+        incidenteId,
+        tituloCaso: s.tituloCaso || `Caso incidente #${incidenteId}`,
+        descripcionCaso: s.justificacion,
+        acciones: s.accionesSugeridas,
+      });
+      setExito(`Caso #${res.data.data.id} creado con ${s.accionesSugeridas.length} acción(es) de intervención.`);
+      setCasoPendiente(null);
+    } catch (err) {
+      setError(err.response?.data?.errores?.join(' ') || err.response?.data?.error || 'No se pudo crear el caso.');
+    } finally {
+      setCreandoCaso(false);
+    }
+  };
 
   // Buscar estudiantes con debounce
   useEffect(() => {
@@ -131,10 +207,14 @@ export default function RegistrarIncidente() {
       const incidenteId = res.data.data.id;
 
       setExito(`Incidente #${incidenteId} registrado con ${involucrados.length} involucrado(s).`);
+      // Si la IA recomendó abrir un caso, se ofrece crearlo (requiere confirmación)
+      setCasoPendiente(sugerencia?.requiereCaso ? { incidenteId, sugerencia } : null);
       setForm({ fecha: '', hora: '', descripcion: '', tipo: '', gravedad: '' });
       setInvolucrados([]);
+      setSugerencia(null);
+      setSugerenciaAplicada(false);
       setPaso(1);
-      setTimeout(() => setExito(''), 5000);
+      if (!sugerencia?.requiereCaso) setTimeout(() => setExito(''), 5000);
     } catch (err) {
       const msg = err.response?.data?.errores?.join(' ') || err.response?.data?.error || 'Error al registrar.';
       setError(msg);
@@ -159,6 +239,28 @@ export default function RegistrarIncidente() {
       {exito && <div className="card" style={{ borderColor: 'var(--success)', marginBottom: 20 }}>
         <p className="success-msg">✓ {exito}</p>
       </div>}
+
+      {casoPendiente && (
+        <div className="card" style={{ borderColor: 'var(--accent)', marginBottom: 20 }}>
+          <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>✨ La IA sugiere abrir un caso</h3>
+          <p style={{ fontSize: 13, marginBottom: 6 }}><strong>{casoPendiente.sugerencia.tituloCaso || `Caso incidente #${casoPendiente.incidenteId}`}</strong></p>
+          {casoPendiente.sugerencia.accionesSugeridas.length > 0 && (
+            <ul style={{ paddingLeft: 18, fontSize: 13, marginBottom: 12 }}>
+              {casoPendiente.sugerencia.accionesSugeridas.map((a, i) => (
+                <li key={i}>{labelAccion[a.tipo]}{a.descripcion ? ` — ${a.descripcion}` : ''}</li>
+              ))}
+            </ul>
+          )}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn-primary" onClick={handleCrearCasoSugerido} disabled={creandoCaso}>
+              {creandoCaso ? 'Creando caso...' : 'Crear caso y registrar acciones'}
+            </button>
+            <button className="btn-secondary" onClick={() => { setCasoPendiente(null); setExito(''); }}>
+              No, gracias
+            </button>
+          </div>
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 24 }}>
         {['Datos del incidente', 'Involucrados'].map((label, i) => (
@@ -187,6 +289,21 @@ export default function RegistrarIncidente() {
                 <input type="time" name="hora" value={form.hora} onChange={handleFormChange} />
               </div>
             </div>
+            <div className="form-group">
+              <label>¿Qué sucedió? (contexto del incidente) *</label>
+              <textarea name="descripcion" required rows={6} value={form.descripcion} onChange={handleFormChange}
+                placeholder="Describa con detalle lo ocurrido: dónde, quiénes participaron, qué hicieron, si es algo que se repite, si hubo lesiones o daños..." />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <button type="button" className="btn-secondary" onClick={() => handleSugerenciaIA(false)}
+                disabled={cargandoIA || form.descripcion.trim().length < 15}>
+                {cargandoIA ? 'Analizando…' : '✨ Sugerencia IA'}
+              </button>
+              {cargandoIA && <span style={{ fontSize: 12, color: 'var(--muted)' }}>El modelo local puede tardar entre 10 y 60 segundos.</span>}
+            </div>
+            {errorIA && <p className="error-msg">{errorIA}</p>}
+            <SugerenciaIA sugerencia={sugerencia} aplicada={sugerenciaAplicada}
+              onAplicar={handleAplicarSugerencia} onCerrar={() => setSugerencia(null)} />
             <div className="form-row">
               <div className="form-group">
                 <label>Tipo *</label>
@@ -202,10 +319,6 @@ export default function RegistrarIncidente() {
                   {GRAVEDADES.map(g => <option key={g} value={g}>{labelGravedad[g]}</option>)}
                 </select>
               </div>
-            </div>
-            <div className="form-group">
-              <label>Descripción *</label>
-              <textarea name="descripcion" required rows={4} value={form.descripcion} onChange={handleFormChange} />
             </div>
             {error && <p className="error-msg">{error}</p>}
             <button className="btn-primary" type="submit">
@@ -328,6 +441,24 @@ export default function RegistrarIncidente() {
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+
+          {involucrados.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <button type="button" className="btn-secondary" onClick={() => handleSugerenciaIA(true)} disabled={cargandoIA}>
+                  {cargandoIA ? 'Analizando…' : '✨ Reevaluar con IA (considera historial de los involucrados)'}
+                </button>
+              </div>
+              {errorIA && <p className="error-msg">{errorIA}</p>}
+              <SugerenciaIA sugerencia={sugerencia} aplicada={sugerenciaAplicada}
+                onAplicar={handleAplicarSugerencia} onCerrar={() => setSugerencia(null)} />
+              {sugerenciaAplicada && (
+                <p style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  Clasificación actual: {labelTipo[form.tipo]} · {labelGravedad[form.gravedad]}
+                </p>
+              )}
             </div>
           )}
 

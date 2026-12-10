@@ -87,13 +87,42 @@ router.post(
     ROLES.EQUIPO_DIRECTIVO
   ),
   async (req, res) => {
-    const { fecha, descripcion, tipo, gravedad } = req.body
+    const { fecha, descripcion, tipo, gravedad, involucrados } = req.body
     const registradoPorId = req.usuario.funcionarioId  // viene del token JWT
+
+    const errores = []
+    if (!fecha || isNaN(new Date(fecha).getTime())) errores.push('El campo "fecha" es obligatorio.')
+    if (!descripcion || String(descripcion).trim() === '') errores.push('El campo "descripcion" es obligatorio.')
+    if (!TIPOS_VALIDOS.includes(tipo)) errores.push(`El campo "tipo" debe ser uno de: ${TIPOS_VALIDOS.join(', ')}.`)
+    if (!GRAVEDADES_VALIDAS.includes(gravedad)) errores.push(`El campo "gravedad" debe ser uno de: ${GRAVEDADES_VALIDAS.join(', ')}.`)
+    const listaInvolucrados = Array.isArray(involucrados) ? involucrados : []
+    listaInvolucrados.forEach((inv, idx) => {
+      if (!Number.isInteger(Number(inv.estudianteId))) errores.push(`Involucrado #${idx + 1}: "estudianteId" inválido.`)
+      if (!ROLES_INVOLUCRADO_VALIDOS.includes(inv.rol)) errores.push(`Involucrado #${idx + 1}: "rol" inválido.`)
+    })
+    if (errores.length > 0) {
+      return res.status(400).json({ mensaje: 'Error de validación. Revisa los campos enviados.', errores })
+    }
+
     try {
       const incidente = await prisma.incidente.create({
-        data: { fecha: new Date(fecha), descripcion, tipo, gravedad, registradoPorId }
+        data: {
+          fecha: new Date(fecha),
+          descripcion: String(descripcion).trim(),
+          tipo,
+          gravedad,
+          registradoPorId,
+          involucrados: {
+            create: listaInvolucrados.map((inv) => ({
+              estudianteId: Number(inv.estudianteId),
+              rol: inv.rol,
+              observacion: inv.observacion || null,
+            })),
+          },
+        },
+        include: { involucrados: true },
       })
-      res.status(201).json(incidente)
+      res.status(201).json({ mensaje: 'Incidente registrado exitosamente.', data: incidente })
     } catch (error) {
       console.error('Error al crear incidente:', error)
       res.status(500).json({ error: 'Error al crear el incidente' })

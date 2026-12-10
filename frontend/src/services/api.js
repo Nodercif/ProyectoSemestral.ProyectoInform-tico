@@ -94,4 +94,15 @@ export const editarEstudiante = (id, data) =>
 export const eliminarEstudiante = (id) =>
   api.delete(`/estudiantes/${id}`)
 
+// ── Agente IA local (Ollama + Qwen3) ──────────────────────────────────────────
+// La IA puede tardar varios segundos: se usa un timeout amplio.
+export const getEstadoIA = () =>
+  api.get('/ia/estado')
+
+export const pedirSugerenciaIA = (data) =>
+  api.post('/ia/sugerencia', data, { timeout: 200000 })
+
+export const aplicarSugerenciaIA = (data) =>
+  api.post('/ia/aplicar', data)
+
 export default api
